@@ -1,63 +1,75 @@
-from flask import Flask, jsonify
+from flask import Flask, jsonify, render_template_string, request
+import os
+from psycopg_pool import ConnectionPool
+
+def db_connect():
+    url = (
+        f"host={os.environ.get('DB_HOST')} "
+        f"dbname={os.environ.get('DB_DATABASE')} "
+        f"user={os.environ.get('DB_USER')} "
+        f"password={os.environ.get('DB_PASSWORD')}"
+    )
+    pool = ConnectionPool(url)
+    pool.wait()
+    return pool
+
+pool = db_connect()
 
 app = Flask(__name__)
 
-@app.route("/")
+@app.route('/')
 def home():
-    return """
+    html = '''
     <!DOCTYPE html>
-    <html lang="es">
+    <html>
     <head>
-        <meta charset="UTF-8">
         <title>Flask Docker App</title>
         <style>
-            body {
-                font-family: Arial, sans-serif;
-                display: flex;
-                justify-content: center;
-                align-items: center;
-                height: 100vh;
-                margin: 0;
-                background-color: #f0f4f8;
-            }
-            .card {
-                background: white;
-                padding: 2rem 3rem;
-                border-radius: 12px;
-                box-shadow: 0 4px 16px rgba(0,0,0,0.1);
-                text-align: center;
-            }
-            h1 { color: #2d3748; }
-            p  { color: #718096; }
-            a  { color: #4299e1; text-decoration: none; }
-            a:hover { text-decoration: underline; }
+            body { font-family: Arial, sans-serif; margin: 50px; }
+            .container { max-width: 600px; margin: 0 auto; }
+            h1 { color: #2196F3; }
         </style>
     </head>
     <body>
-        <div class="card">
-            <h1>Flask Docker App</h1>
-            <p>Aplicacion containerizada con Docker y servida con Gunicorn.</p>
-            <p>
-                <a href="/api/health">/api/health</a> &nbsp;|&nbsp;
-                <a href="/api/info">/api/info</a>
-            </p>
+        <div class="container">
+            <h1>Flask + PostgreSQL</h1>
+            <p>Stack Flask + PostgreSQL corriendo con Docker Compose.</p>
+            <ul>
+                <li><a href="/api/health">Estado de la API</a></li>
+                <li><a href="/items">Listar items</a></li>
+            </ul>
         </div>
     </body>
     </html>
-    """
+    '''
+    return render_template_string(html)
 
-@app.route("/api/health")
+@app.route('/api/health')
 def health():
-    return jsonify({"status": "healthy"})
+    return jsonify({"status": "healthy", "version": os.environ.get("APP_VERSION")})
 
-@app.route("/api/info")
-def info():
-    return jsonify({
-        "app": "flask-docker-app",
-        "version": "1.0.0",
-        "python_version": "3.11",
-        "server": "gunicorn",
-    })
+def save_item(priority, task):
+    with pool.connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                'INSERT INTO item (priority, task) VALUES (%s, %s)',
+                (priority, task)
+            )
+            conn.commit()
 
-if __name__ == "__main__":
-    app.run(host="0.0.0.0", port=5000)
+def get_items():
+    with pool.connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute('SELECT item_id, priority, task FROM item')
+            return [{'id': r[0], 'priority': r[1], 'task': r[2]} for r in cur]
+
+@app.route('/items', methods=['GET', 'POST'])
+def items():
+    if request.method == 'POST':
+        body = request.get_json()
+        save_item(body['priority'], body['task'])
+        return {'message': 'item saved!'}, 201
+    return get_items(), 200
+
+if __name__ == '__main__':
+    app.run(host='0.0.0.0', port=5000, debug=True)
